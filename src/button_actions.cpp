@@ -1,4 +1,5 @@
 #include "button_actions.hpp"
+#include "dynamic_array.hpp"
 
 #include <numeric>
 #include <random>
@@ -36,7 +37,7 @@ void generateIntegers(BinarySearchTree<int>& tree, const std::string& countText,
     }
     unsigned seed = seedText.empty() ? 1 : readValue<unsigned>(seedText);
 
-    std::vector<int> numbers(count);
+    DynamicArray<int> numbers(count);
     std::iota(numbers.begin(), numbers.end(), 1);
     std::mt19937 random(seed);
     std::shuffle(numbers.begin(), numbers.end(), random);

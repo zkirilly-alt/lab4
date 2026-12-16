@@ -1,11 +1,54 @@
 #include "binary_search_tree.hpp"
+#include "dynamic_array.hpp"
 #include "value_types.hpp"
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <array>
 #include <random>
 #include <set>
+
+TEST(DynamicArray, GrowthAndClear) {
+    DynamicArray<std::string> words;
+    EXPECT_TRUE(words.empty());
+    EXPECT_THROW(words.back(), std::out_of_range);
+    EXPECT_THROW(words.pop_back(), std::out_of_range);
+
+    words.push_back("один");
+    words.push_back(words[0]);
+    words.push_back("три");
+    ASSERT_EQ(words.size(), 3u);
+    EXPECT_EQ(words[0], "один");
+    EXPECT_EQ(words[1], "один");
+    EXPECT_EQ(words.back(), "три");
+    words.pop_back();
+    EXPECT_EQ(words.back(), "один");
+    words.clear();
+    EXPECT_TRUE(words.empty());
+    words.push_back("снова");
+    EXPECT_EQ(words[0], "снова");
+}
+
+TEST(DynamicArray, CopyAndMove) {
+    DynamicArray<int> numbers(3);
+    ASSERT_EQ(numbers.size(), 3u);
+    EXPECT_EQ(numbers[0], 0);
+    numbers[1] = 7;
+    DynamicArray<int> copy = numbers;
+    copy[1] = 10;
+    EXPECT_EQ(numbers[1], 7);
+
+    DynamicArray<int> assigned;
+    assigned = copy;
+    copy[1] = 20;
+    EXPECT_EQ(assigned[1], 10);
+    DynamicArray<int> moved = std::move(assigned);
+    EXPECT_TRUE(assigned.empty());
+    EXPECT_EQ(moved[1], 10);
+    assigned.push_back(5);
+    EXPECT_EQ(assigned.back(), 5);
+}
 
 TEST(BinarySearchTree, BasicOperations) {
     BinarySearchTree<int> tree;
@@ -50,8 +93,9 @@ TEST(BinarySearchTree, BalanceAndThreads) {
     EXPECT_EQ(tree.atPath("ПП"), 7);
 
     tree.threadInOrder();
-    const std::vector<int> before{1, 2, 3, 4, 5, 6, 7};
-    EXPECT_EQ(tree.threadedValues(), before);
+    const std::array<int, 7> before{1, 2, 3, 4, 5, 6, 7};
+    auto values = tree.threadedValues();
+    EXPECT_TRUE(std::equal(values.begin(), values.end(), before.begin(), before.end()));
     EXPECT_THROW(tree.atPath("LLLL"), std::out_of_range);
     EXPECT_THROW(tree.atPath("X"), std::invalid_argument);
 
@@ -59,8 +103,9 @@ TEST(BinarySearchTree, BalanceAndThreads) {
     EXPECT_THROW(tree.threadedValues(), std::logic_error);
     tree.threadInOrder();
     auto moved = std::move(tree);
-    const std::vector<int> after{1, 2, 3, 5, 6, 7};
-    EXPECT_EQ(moved.threadedValues(), after);
+    const std::array<int, 6> after{1, 2, 3, 5, 6, 7};
+    values = moved.threadedValues();
+    EXPECT_TRUE(std::equal(values.begin(), values.end(), after.begin(), after.end()));
     EXPECT_TRUE(tree.toString().empty());
 }
 
@@ -202,7 +247,8 @@ TEST(BinarySearchTree, MatchesStdSet) {
     }
 
     tree.threadInOrder();
-    EXPECT_EQ(tree.threadedValues(), std::vector<int>(reference.begin(), reference.end()));
+    const auto values = tree.threadedValues();
+    EXPECT_TRUE(std::equal(values.begin(), values.end(), reference.begin(), reference.end()));
 }
 
 TEST(BinarySearchTree, DrawingBranches) {

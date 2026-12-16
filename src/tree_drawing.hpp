@@ -1,11 +1,12 @@
 #pragma once
 
+#include "dynamic_array.hpp"
+
 #include <gtk/gtk.h>
 #include <pango/pangocairo.h>
 
 #include <algorithm>
 #include <string>
-#include <vector>
 
 struct DrawnNode {
     std::string key;
@@ -17,7 +18,7 @@ struct DrawnNode {
 struct TreeDrawing {
     GtkDrawingArea* area;
     GtkWidget* hint;
-    std::vector<DrawnNode> nodes;
+    DynamicArray<DrawnNode> nodes;
 };
 
 inline constexpr int nodeSpacing = 72;

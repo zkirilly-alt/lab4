@@ -1,6 +1,7 @@
 #pragma once
 
 #include "binary_search_tree.hpp"
+#include "dynamic_array.hpp"
 
 #include <algorithm>
 #include <array>
@@ -9,7 +10,6 @@
 #include <iostream>
 #include <numeric>
 #include <random>
-#include <vector>
 
 template<class Function>
 double measureMilliseconds(Function action) {
@@ -23,7 +23,7 @@ inline void runBenchmark(int maxSize) {
     if (maxSize < 10000 || maxSize > 100000000) {
         throw std::invalid_argument("Допустимый максимум от 10000 до 100000000");
     }
-    std::vector<int> sizes;
+    DynamicArray<int> sizes;
     for (int count : {10000, 30000, 100000, 300000, 1000000, 3000000, 10000000, 30000000}) {
         if (count < maxSize) {
             sizes.push_back(count);
@@ -43,7 +43,7 @@ inline void runBenchmark(int maxSize) {
         std::array<double, rounds> mapTimes{}, whereTimes{}, reduceTimes{};
 
         for (int round = 0; round < rounds; ++round) {
-            std::vector<int> values(size);
+            DynamicArray<int> values(size);
             std::iota(values.begin(), values.end(), 0);
             std::mt19937 random(3101 + round);
             std::shuffle(values.begin(), values.end(), random);

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "dynamic_array.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <complex>
@@ -11,7 +13,6 @@
 #include <string>
 #include <type_traits>
 #include <utility>
-#include <vector>
 
 template<class T, class Compare = std::less<T>>
 class BinarySearchTree {
@@ -44,7 +45,7 @@ private:
     bool threaded = false;
 
     static int collectBranches(const Node* node, int depth, int levels,
-                               std::vector<Branch>& branches, bool& clipped) {
+                               DynamicArray<Branch>& branches, bool& clipped) {
         if (node == nullptr) {
             return -1;
         }
@@ -130,7 +131,7 @@ private:
 
     template<class Action>
     static void inOrder(Node* node, Action action) {
-        std::vector<Node*> stack;
+        DynamicArray<Node*> stack;
         while (node != nullptr || !stack.empty()) {
             while (node != nullptr) {
                 stack.push_back(node);
@@ -161,7 +162,7 @@ private:
         return {node, parent};
     }
 
-    static void build(Node*& node, const std::vector<T>& keys, std::size_t low, std::size_t high) {
+    static void build(Node*& node, const DynamicArray<T>& keys, std::size_t low, std::size_t high) {
         if (low == high) {
             return;
         }
@@ -171,13 +172,15 @@ private:
         build(node->right, keys, middle + 1, high);
     }
 
-    void buildFromKeys(std::vector<T>& keys) {
+    void buildFromKeys(DynamicArray<T>& keys) {
+        if (keys.empty()) {
+            return;
+        }
         std::stable_sort(keys.begin(), keys.end(), less);
-        auto end = std::unique(keys.begin(), keys.end(), [&](const T& a, const T& b) {
+        auto uniqueEnd = std::unique(keys.begin(), keys.end(), [&](const T& a, const T& b) {
             return !less(a, b) && !less(b, a);
         });
-        keys.erase(end, keys.end());
-        build(root, keys, 0, keys.size());
+        build(root, keys, 0, uniqueEnd - keys.begin());
     }
 
     static void copy(Node*& destination, Node* source) {
@@ -273,11 +276,11 @@ private:
     }
 
 public:
-    std::vector<Branch> branches(int levels, bool& clipped) const {
+    DynamicArray<Branch> branches(int levels, bool& clipped) const {
         if (levels < 1) {
             throw std::invalid_argument("Число уровней должно быть положительным");
         }
-        std::vector<Branch> result;
+        DynamicArray<Branch> result;
         clipped = false;
         collectBranches(root, 0, levels, result, clipped);
         return result;
@@ -385,7 +388,7 @@ public:
     }
 
     void balance() {
-        std::vector<T> keys;
+        DynamicArray<T> keys;
         inOrder(root, [&](Node* node) { keys.push_back(node->value); });
         BinarySearchTree balanced(less);
         build(balanced.root, keys, 0, keys.size());
@@ -398,7 +401,7 @@ public:
     auto map(Function transform, Order compare = Order{}) const {
         checkFunction(transform);
         BinarySearchTree<NewKey, Order> result(compare);
-        std::vector<NewKey> keys;
+        DynamicArray<NewKey> keys;
         inOrder(root, [&](Node* node) {
             const T& value = node->value;
             NewKey key = transform(value);
@@ -413,7 +416,7 @@ public:
     BinarySearchTree where(Predicate matches) const {
         checkFunction(matches);
         BinarySearchTree result(less);
-        std::vector<T> keys;
+        DynamicArray<T> keys;
         inOrder(root, [&](Node* node) {
             const T& value = node->value;
             if (matches(value)) {
@@ -447,11 +450,11 @@ public:
         threaded = true;
     }
 
-    std::vector<T> threadedValues() const {
+    DynamicArray<T> threadedValues() const {
         if (!threaded) {
             throw std::logic_error("Сначала выполните прошивку дерева");
         }
-        std::vector<T> values;
+        DynamicArray<T> values;
         for (Node* node = leftmost(root); node != nullptr; ) {
             values.push_back(node->value);
             node = node->right == nullptr ? node->next : leftmost(node->right);
@@ -475,7 +478,7 @@ public:
 
     BinarySearchTree merge(const BinarySearchTree& other) const {
         BinarySearchTree result(less);
-        std::vector<T> keys;
+        DynamicArray<T> keys;
         inOrder(root, [&](Node* node) { keys.push_back(node->value); });
         inOrder(other.root, [&](Node* node) { keys.push_back(node->value); });
         result.buildFromKeys(keys);
