@@ -32,6 +32,7 @@ struct TreeDrawing {
     DynamicArray<DrawnTree> trees;
     int activeTree = 0;
     int selectedNode = -1;
+    bool treeSelected = false;
 };
 
 inline constexpr int nodeSpacing = 72;

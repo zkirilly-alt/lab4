@@ -175,11 +175,13 @@ template<std::semiregular T, KeyOrder<T> Compare>
 void addTreeDrawing(Program& program, int id, const BinarySearchTree<T, Compare>& tree, bool& clipped) {
     bool treeClipped;
     const auto branches = tree.branches(7, treeClipped);
-    if (id < keyTypeCount && !branches.empty()) {
-        program.used[id] = true;
-    }
-    if (id < keyTypeCount && !program.used[id] && id != program.activeTree) {
-        return;
+    if (id < keyTypeCount) {
+        if (!branches.empty()) {
+            program.used[id] = true;
+        }
+        if (!program.used[id]) {
+            return;
+        }
     }
     clipped = clipped || treeClipped;
     const int first = static_cast<int>(program.drawing.nodes.size());
@@ -205,6 +207,7 @@ void addTreeDrawing(Program& program, int id, const BinarySearchTree<T, Compare>
 void showTrees(Program& p) {
     p.drawing.activeTree = p.activeTree;
     p.drawing.selectedNode = -1;
+    p.drawing.treeSelected = false;
     p.drawing.nodes.clear();
     p.drawing.trees.clear();
     bool clipped = false;
@@ -252,6 +255,7 @@ void onDrawingPressed(GtkGestureClick*, int, double x, double y, gpointer data) 
     }
 
     drawing.selectedNode = -1;
+    drawing.treeSelected = false;
     if (treeId >= 0) {
         if (p.activeTree != treeId) {
             gtk_label_set_text(GTK_LABEL(drawing.feedback), "");
@@ -265,6 +269,7 @@ void onDrawingPressed(GtkGestureClick*, int, double x, double y, gpointer data) 
         } else {
             gtk_drop_down_set_selected(p.type, type);
         }
+        drawing.treeSelected = true;
         for (const auto& tree : drawing.trees) {
             if (tree.id == treeId && localNode >= 0) {
                 drawing.selectedNode = tree.first + localNode;
@@ -375,6 +380,36 @@ void onButton(GtkButton* button, gpointer data) {
     try {
         Visits visits;
         std::string message;
+        if (command == Command::Remove && program.drawing.treeSelected) {
+            const int treeId = program.activeTree;
+            if (program.drawing.selectedNode >= 0) {
+                const std::string selectedKey = program.drawing.nodes[program.drawing.selectedNode].input;
+                bool removed = false;
+                visitTree(program, treeId, [&]<std::semiregular T, KeyOrder<T> Compare>(
+                    BinarySearchTree<T, Compare>& tree) {
+                    removed = tree.remove(readValue<T>(selectedKey));
+                });
+                message = removed ? "Ключ удалён" : "Ключ не найден";
+            } else {
+                if (treeId < keyTypeCount) {
+                    visitTree(program, treeId, [](auto& tree) { tree.clear(); });
+                    program.used[treeId] = false;
+                } else {
+                    const int index = treeId - keyTypeCount;
+                    const int type = treeType(program, treeId);
+                    for (int i = index; i + 1 < static_cast<int>(program.results.size()); ++i) {
+                        program.results[i] = std::move(program.results[i + 1]);
+                    }
+                    program.results.pop_back();
+                    program.activeTree = type;
+                    gtk_drop_down_set_selected(program.type, static_cast<guint>(type));
+                }
+                message = "Дерево удалено";
+            }
+            showTrees(program);
+            showFeedback(program, action, message);
+            return;
+        }
         visitTree(program, program.activeTree, [&](auto& tree) { message = update(program, tree, command, visits); });
         showTrees(program);
         for (const auto& tree : program.drawing.trees) {
