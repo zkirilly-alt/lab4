@@ -5,16 +5,26 @@
 #include <algorithm>
 #include <cmath>
 #include <complex>
+#include <concepts>
 #include <functional>
 #include <iomanip>
 #include <limits>
+#include <memory>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
-template<class T, class Compare = std::less<T>>
+template<class Compare, class T>
+concept KeyOrder = std::strict_weak_order<const Compare&, const T&, const T&>;
+
+template<class Function, class Result, class T>
+concept Reducer = std::is_invocable_r_v<Result, Function&, Result, const T&>;
+
+template<std::semiregular T, KeyOrder<T> Compare = std::less<>>
 class BinarySearchTree {
 public:
     struct Branch {
@@ -25,26 +35,25 @@ public:
     };
 
 private:
-    template<class, class>
+    template<std::semiregular Key, KeyOrder<Key> Order>
     friend class BinarySearchTree;
 
     struct Node {
         T value;
-        Node* left = nullptr;
-        Node* right = nullptr;
+        std::unique_ptr<Node> left;
+        std::unique_ptr<Node> right;
         Node* next = nullptr;
+
+        explicit Node(const T& key) : value(key) {}
     };
 
-    struct SearchResult {
-        Node* node;
-        Node* parent;
-    };
+    using NodePtr = std::unique_ptr<Node>;
 
-    Node* root = nullptr;
     Compare less;
+    NodePtr root;
     bool threaded = false;
 
-    static int collectBranches(const Node* node, int depth, int levels,
+    static int collectBranches(const NodePtr& node, int depth, int levels,
                                DynamicArray<Branch>& branches, bool& clipped) {
         if (node == nullptr) {
             return -1;
@@ -64,13 +73,13 @@ private:
     static std::string latin(const std::string& text) {
         std::string result;
         for (std::size_t i = 0; i < text.size(); ++i) {
-            if (text.compare(i, 2, u8"К") == 0) {
+            if (text.compare(i, 2, "К") == 0) {
                 result += 'K';
                 ++i;
-            } else if (text.compare(i, 2, u8"Л") == 0) {
+            } else if (text.compare(i, 2, "Л") == 0) {
                 result += 'L';
                 ++i;
-            } else if (text.compare(i, 2, u8"П") == 0) {
+            } else if (text.compare(i, 2, "П") == 0) {
                 result += 'R';
                 ++i;
             } else {
@@ -90,10 +99,10 @@ private:
             char open = format[i];
             char part = format[i + 1];
             char close = format[i + 2];
-            if (std::string("{([<").find(open) == std::string::npos ||
-                std::string("})]>").find(close) == std::string::npos ||
-                std::string("KLR").find(part) == std::string::npos ||
-                letters.find(part) != std::string::npos) {
+            if (!std::string_view("{([<").contains(open) ||
+                !std::string_view("})]>").contains(close) ||
+                !std::string_view("KLR").contains(part) ||
+                letters.contains(part)) {
                 throw std::invalid_argument("В формате нужны К, Л и П по одному разу, каждый в скобках");
             }
             letters += part;
@@ -102,13 +111,17 @@ private:
     }
 
     static void checkKey(const T& value) {
-        if constexpr (std::is_floating_point_v<T>) {
+        if constexpr (std::floating_point<T>) {
             if (!std::isfinite(value)) {
                 throw std::invalid_argument("Число должно быть конечным");
             }
-        } else if constexpr (std::is_same_v<T, std::complex<double>>) {
+        } else if constexpr (std::same_as<T, std::complex<double>>) {
             if (!std::isfinite(value.real()) || !std::isfinite(value.imag())) {
                 throw std::invalid_argument("Обе части числа должны быть конечными");
+            }
+        } else if constexpr (requires { value.id; value.fullName; value.birthDate; }) {
+            if (value.id <= 0 || value.fullName.empty() || value.birthDate.empty()) {
+                throw std::invalid_argument("Запись человека должна содержать положительный ID, имя и дату рождения");
             }
         }
     }
@@ -122,76 +135,99 @@ private:
         }
     }
 
-    static Node* leftmost(Node* node) {
+    template<class Result, class... Args>
+    static void checkFunction(const std::function<Result(Args...)>& function) {
+        if (!function) {
+            throw std::invalid_argument("Функция пуста");
+        }
+    }
+
+    static const Node* leftmost(const Node* node) {
         while (node != nullptr && node->left != nullptr) {
-            node = node->left;
+            node = node->left.get();
         }
         return node;
     }
 
-    template<class Action>
-    static void inOrder(Node* node, Action action) {
-        DynamicArray<Node*> stack;
-        while (node != nullptr || !stack.empty()) {
-            while (node != nullptr) {
-                stack.push_back(node);
-                node = node->left;
+    void visit(std::invocable<Node*> auto action, std::string_view parts = "LKR") const {
+        struct Step {
+            Node* node;
+            int part;
+        };
+        DynamicArray<Step> stack;
+        if (root) {
+            stack.push_back({root.get(), 0});
+        }
+        while (!stack.empty()) {
+            auto& step = stack.back();
+            if (step.part == 3) {
+                stack.pop_back();
+                continue;
             }
-            node = stack.back();
-            stack.pop_back();
-            action(node);
-            node = node->right;
+            const char part = parts[step.part++];
+            if (part == 'K') {
+                action(step.node);
+            } else {
+                const auto& child = part == 'L' ? step.node->left : step.node->right;
+                if (child) {
+                    stack.push_back({child.get(), 0});
+                }
+            }
         }
     }
 
-    SearchResult find(const T& value) const {
+    auto& place(auto& start, const T& value, auto observe) const {
         checkKey(value);
-        Node* node = root;
-        Node* parent = nullptr;
-        while (node != nullptr) {
-            if (less(value, node->value)) {
-                parent = node;
-                node = node->left;
-            } else if (less(node->value, value)) {
-                parent = node;
-                node = node->right;
+        auto* link = &start;
+        while (*link) {
+            Node& node = **link;
+            observe(std::as_const(node.value));
+            if (less(value, node.value)) {
+                link = &node.left;
+            } else if (less(node.value, value)) {
+                link = &node.right;
             } else {
                 break;
             }
         }
-        return {node, parent};
+        return *link;
     }
 
-    static void build(Node*& node, const DynamicArray<T>& keys, std::size_t low, std::size_t high) {
-        if (low == high) {
-            return;
+    auto& place(auto& start, const T& value) const {
+        return place(start, value, [](const T&) {});
+    }
+
+    static NodePtr build(std::span<const T> keys) {
+        if (keys.empty()) {
+            return nullptr;
         }
-        std::size_t middle = (low + high) / 2;
-        node = new Node{keys[middle]};
-        build(node->left, keys, low, middle);
-        build(node->right, keys, middle + 1, high);
+        const auto middle = keys.size() / 2;
+        auto node = std::make_unique<Node>(keys[middle]);
+        node->left = build(keys.first(middle));
+        node->right = build(keys.subspan(middle + 1));
+        return node;
     }
 
     void buildFromKeys(DynamicArray<T>& keys) {
         if (keys.empty()) {
             return;
         }
-        std::stable_sort(keys.begin(), keys.end(), less);
-        auto uniqueEnd = std::unique(keys.begin(), keys.end(), [&](const T& a, const T& b) {
+        std::ranges::stable_sort(keys, less);
+        auto duplicates = std::ranges::unique(keys, [&](const T& a, const T& b) {
             return !less(a, b) && !less(b, a);
         });
-        build(root, keys, 0, uniqueEnd - keys.begin());
+        root = build(std::span(keys.begin(), duplicates.begin()));
     }
 
-    static void copy(Node*& destination, Node* source) {
+    static void copy(NodePtr& destination, const NodePtr& source) {
         if (source != nullptr) {
-            destination = new Node{source->value};
+            destination = std::make_unique<Node>(source->value);
             copy(destination->left, source->left);
             copy(destination->right, source->right);
         }
     }
 
-    bool same(Node* a, Node* b) const {
+    bool same(const NodePtr& a, const NodePtr& b) const {
         if (a == nullptr || b == nullptr) {
             return a == b;
         }
@@ -199,15 +235,14 @@ private:
                same(a->left, b->left) && same(a->right, b->right);
     }
 
-    static const T& follow(Node* node, const std::string& path) {
+    static const T& follow(const Node* node, const std::string& path) {
         for (char step : latin(path)) {
             if (step != 'L' && step != 'R') {
                 throw std::invalid_argument("В пути допустимы только Л и П");
             }
-            if (node == nullptr) {
-                break;
+            if (node != nullptr) {
+                node = step == 'L' ? node->left.get() : node->right.get();
             }
-            node = step == 'L' ? node->left : node->right;
         }
         if (node == nullptr) {
             throw std::out_of_range("Такого пути в дереве нет");
@@ -215,14 +250,14 @@ private:
         return node->value;
     }
 
-    static void write(Node* node, const std::string& format, std::ostream& out) {
+    static void write(const NodePtr& node, const std::string& format, std::ostream& out) {
         if (node == nullptr) {
             return;
         }
         for (int i = 0; i < 9; i += 3) {
             out << format[i];
             if (format[i + 1] == 'K') {
-                if constexpr (std::is_same_v<T, std::string>) {
+                if constexpr (std::same_as<T, std::string>) {
                     out << std::quoted(node->value);
                 } else {
                     out << node->value;
@@ -243,12 +278,12 @@ private:
         }
     }
 
-    static void read(Node*& node, const std::string& format, std::istream& in) {
-        node = new Node{T{}};
+    static void read(NodePtr& node, const std::string& format, std::istream& in) {
+        node = std::make_unique<Node>(T{});
         for (int i = 0; i < 9; i += 3) {
             expect(in, format[i]);
             if (format[i + 1] == 'K') {
-                if constexpr (std::is_same_v<T, std::string>) {
+                if constexpr (std::same_as<T, std::string>) {
                     in >> std::ws;
                     if (in.peek() != '"') {
                         throw std::invalid_argument("Строковый ключ должен быть в кавычках");
@@ -276,6 +311,16 @@ private:
     }
 
 public:
+    DynamicArray<T> traverse(const std::string& order) const {
+        const auto parts = latin(order);
+        if (!std::ranges::is_permutation(parts, std::string_view("KLR"))) {
+            throw std::invalid_argument("В порядке обхода нужны К, Л и П по одному разу");
+        }
+        DynamicArray<T> values;
+        visit([&](const Node* node) { values.push_back(node->value); }, parts);
+        return values;
+    }
+
     DynamicArray<Branch> branches(int levels, bool& clipped) const {
         if (levels < 1) {
             throw std::invalid_argument("Число уровней должно быть положительным");
@@ -286,24 +331,20 @@ public:
         return result;
     }
 
-    explicit BinarySearchTree(Compare compare = Compare{}) : less(std::move(compare)) {}
+    BinarySearchTree() = default;
+
+    explicit BinarySearchTree(Compare compare) : less(std::move(compare)) {}
 
     BinarySearchTree(BinarySearchTree&& other)
-        : BinarySearchTree(std::move(other.less)) {
-        root = other.root;
-        threaded = other.threaded;
-        other.root = nullptr;
-        other.threaded = false;
-    }
+        : less(std::move(other.less)), root(std::move(other.root)),
+          threaded(std::exchange(other.threaded, false)) {}
 
     BinarySearchTree& operator=(BinarySearchTree&& other) {
         if (this != &other) {
             clear();
             less = std::move(other.less);
-            root = other.root;
-            threaded = other.threaded;
-            other.root = nullptr;
-            other.threaded = false;
+            root = std::move(other.root);
+            threaded = std::exchange(other.threaded, false);
         }
         return *this;
     }
@@ -312,99 +353,79 @@ public:
         clear();
     }
 
-    void clear() {
+    void clear() noexcept {
         threaded = false;
-        while (root != nullptr) {
-            if (root->left != nullptr) {
-                Node* left = root->left;
-                root->left = left->right;
-                left->right = root;
-                root = left;
+        while (root) {
+            auto node = std::move(root);
+            if (node->left) {
+                root = std::move(node->left);
+                node->left = std::move(root->right);
+                root->right = std::move(node);
             } else {
-                Node* old = root;
-                root = root->right;
-                delete old;
+                root = std::move(node->right);
             }
         }
     }
 
     bool insert(const T& value) {
-        auto [node, parent] = find(value);
-        if (node != nullptr) {
+        auto& link = place(root, value);
+        if (link) {
             return false;
         }
-
-        if (parent == nullptr) {
-            root = new Node{value};
-        } else if (less(value, parent->value)) {
-            parent->left = new Node{value};
-        } else {
-            parent->right = new Node{value};
-        }
+        link = std::make_unique<Node>(value);
         threaded = false;
         return true;
     }
 
     bool contains(const T& value) const {
-        return find(value).node != nullptr;
+        return place(root, value) != nullptr;
+    }
+
+    bool contains(const T& value, std::invocable<const T&> auto observe) const {
+        return place(root, value, observe) != nullptr;
     }
 
     bool remove(const T& value) {
-        auto [node, parent] = find(value);
-        if (node == nullptr) {
+        auto& link = place(root, value);
+        if (!link) {
             return false;
         }
 
-        Node* replacement;
-        if (node->left == nullptr) {
-            replacement = node->right;
-        } else if (node->right == nullptr) {
-            replacement = node->left;
+        auto node = std::move(link);
+        if (!node->left) {
+            link = std::move(node->right);
+        } else if (!node->right) {
+            link = std::move(node->left);
         } else {
-            Node* successor = node->right;
-            Node* successorParent = node;
-            while (successor->left != nullptr) {
-                successorParent = successor;
-                successor = successor->left;
+            auto* smallest = &node->right;
+            while ((*smallest)->left) {
+                smallest = &(*smallest)->left;
             }
-            if (successorParent != node) {
-                successorParent->left = successor->right;
-                successor->right = node->right;
-            }
-            successor->left = node->left;
-            replacement = successor;
+            link = std::move(*smallest);
+            *smallest = std::move(link->right);
+            link->left = std::move(node->left);
+            link->right = std::move(node->right);
         }
-
-        if (parent == nullptr) {
-            root = replacement;
-        } else if (parent->left == node) {
-            parent->left = replacement;
-        } else {
-            parent->right = replacement;
-        }
-        delete node;
         threaded = false;
         return true;
     }
 
     void balance() {
-        DynamicArray<T> keys;
-        inOrder(root, [&](Node* node) { keys.push_back(node->value); });
-        BinarySearchTree balanced(less);
-        build(balanced.root, keys, 0, keys.size());
-        std::swap(root, balanced.root);
-        threaded = false;
+        auto keys = traverse("LKR");
+        auto balanced = build(keys);
+        clear();
+        root = std::move(balanced);
     }
 
-    template<class Function, class NewKey = std::decay_t<std::invoke_result_t<Function, const T&>>,
-             class Order = std::less<NewKey>>
+    template<std::invocable<const T&> Function,
+             std::semiregular NewKey = std::decay_t<std::invoke_result_t<Function&, const T&>>,
+             KeyOrder<NewKey> Order = std::less<>>
     auto map(Function transform, Order compare = Order{}) const {
         checkFunction(transform);
         BinarySearchTree<NewKey, Order> result(compare);
         DynamicArray<NewKey> keys;
-        inOrder(root, [&](Node* node) {
-            const T& value = node->value;
-            NewKey key = transform(value);
+        visit([&](const Node* node) {
+            NewKey key = std::invoke(transform, node->value);
             result.checkKey(key);
             keys.push_back(std::move(key));
         });
@@ -412,27 +433,24 @@ public:
         return result;
     }
 
-    template<class Predicate>
-    BinarySearchTree where(Predicate matches) const {
+    BinarySearchTree where(std::predicate<const T&> auto matches) const {
         checkFunction(matches);
         BinarySearchTree result(less);
         DynamicArray<T> keys;
-        inOrder(root, [&](Node* node) {
-            const T& value = node->value;
-            if (matches(value)) {
-                keys.push_back(value);
+        visit([&](const Node* node) {
+            if (std::invoke(matches, node->value)) {
+                keys.push_back(node->value);
             }
         });
-        build(result.root, keys, 0, keys.size());
+        result.root = build(keys);
         return result;
     }
 
-    template<class Result, class Function>
-    Result reduce(Result result, Function combine) const {
+    template<class Result>
+    Result reduce(Result result, Reducer<Result, T> auto combine) const {
         checkFunction(combine);
-        inOrder(root, [&](Node* node) {
-            const T& value = node->value;
-            result = combine(std::move(result), value);
+        visit([&](const Node* node) {
+            result = std::invoke(combine, std::move(result), node->value);
         });
         return result;
     }
@@ -440,7 +458,7 @@ public:
     void threadInOrder() {
         threaded = false;
         Node* previous = nullptr;
-        inOrder(root, [&](Node* node) {
+        visit([&](Node* node) {
             if (previous != nullptr && previous->right == nullptr) {
                 previous->next = node;
             }
@@ -455,15 +473,15 @@ public:
             throw std::logic_error("Сначала выполните прошивку дерева");
         }
         DynamicArray<T> values;
-        for (Node* node = leftmost(root); node != nullptr; ) {
+        for (const Node* node = leftmost(root.get()); node != nullptr; ) {
             values.push_back(node->value);
-            node = node->right == nullptr ? node->next : leftmost(node->right);
+            node = node->right == nullptr ? node->next : leftmost(node->right.get());
         }
         return values;
     }
 
     BinarySearchTree subtree(const T& value) const {
-        Node* node = find(value).node;
+        const auto& node = place(root, value);
         if (node == nullptr) {
             throw std::out_of_range("Корень поддерева не найден");
         }
@@ -473,24 +491,23 @@ public:
     }
 
     bool containsSubtree(const BinarySearchTree& other) const {
-        return other.root == nullptr || same(find(other.root->value).node, other.root);
+        return other.root == nullptr || same(place(root, other.root->value), other.root);
     }
 
     BinarySearchTree merge(const BinarySearchTree& other) const {
         BinarySearchTree result(less);
-        DynamicArray<T> keys;
-        inOrder(root, [&](Node* node) { keys.push_back(node->value); });
-        inOrder(other.root, [&](Node* node) { keys.push_back(node->value); });
+        auto keys = traverse("LKR");
+        other.visit([&](const Node* node) { keys.push_back(node->value); });
         result.buildFromKeys(keys);
         return result;
     }
 
     const T& atPath(const std::string& path) const {
-        return follow(root, path);
+        return follow(root.get(), path);
     }
 
     const T& atPath(const T& start, const std::string& path) const {
-        return follow(find(start).node, path);
+        return follow(place(root, start).get(), path);
     }
 
     std::string toString(const std::string& format = "{K}(L)[R]") const {
@@ -521,7 +538,7 @@ public:
         }
 
         Node* previous = nullptr;
-        inOrder(result.root, [&](Node* node) {
+        result.visit([&](Node* node) {
             if (previous != nullptr && !result.less(previous->value, node->value)) {
                 throw std::invalid_argument("Строка не задаёт корректное дерево поиска");
             }

@@ -1,12 +1,16 @@
 #include "button_actions.hpp"
 #include "dynamic_array.hpp"
 
+#include <algorithm>
+#include <concepts>
+#include <limits>
 #include <numeric>
 #include <random>
+#include <unordered_map>
 
-template<class T>
+template<std::default_initializable T>
 T readValue(const std::string& text) {
-    if constexpr (std::is_same_v<T, std::string>) {
+    if constexpr (std::same_as<T, std::string>) {
         return text;
     } else {
         std::istringstream input(text);
@@ -29,18 +33,32 @@ std::string valueText(const T& value) {
     return result.str();
 }
 
+template<class T>
+std::string keyInput(const T& value) {
+    if constexpr (std::same_as<T, NamedFunction>) {
+        return value.name;
+    } else {
+        return valueText(value);
+    }
+}
+
+using Visits = std::unordered_map<std::string, int>;
+
 void generateIntegers(BinarySearchTree<int>& tree, const std::string& countText,
                       const std::string& seedText) {
     int count = readValue<int>(countText);
     if (count < 1 || count > 100000) {
         throw std::invalid_argument("Число ключей должно быть от 1 до 100000");
     }
-    unsigned seed = seedText.empty() ? 1 : readValue<unsigned>(seedText);
+    const long long seed = seedText.empty() ? 1 : readValue<long long>(seedText);
+    if (seed < 0 || seed > std::numeric_limits<unsigned>::max()) {
+        throw std::invalid_argument("Начальное число генератора вне допустимого диапазона");
+    }
 
     DynamicArray<int> numbers(count);
     std::iota(numbers.begin(), numbers.end(), 1);
-    std::mt19937 random(seed);
-    std::shuffle(numbers.begin(), numbers.end(), random);
+    std::mt19937 random(static_cast<unsigned>(seed));
+    std::ranges::shuffle(numbers, random);
 
     BinarySearchTree<int> generated;
     for (int number : numbers) {
@@ -49,42 +67,57 @@ void generateIntegers(BinarySearchTree<int>& tree, const std::string& countText,
     tree = std::move(generated);
 }
 
-template<class T, class Compare>
-std::string execute(BinarySearchTree<T, Compare>& tree, Command command, const std::string& key,
-                    const std::string& extra, const std::string& format) {
+template<std::semiregular T, KeyOrder<T> Compare>
+std::string execute(Program& program, BinarySearchTree<T, Compare>& tree, Command command, const std::string& key,
+                    const std::string& extra, const std::string& format, Visits& visits) {
     using Tree = BinarySearchTree<T, Compare>;
+    using enum Command;
+    int visitCount = 0;
+    auto observe = [&](const T& keyValue) {
+        visits.try_emplace(keyInput(keyValue), ++visitCount);
+    };
+    auto publish = [&](auto result) {
+        auto text = result.toString(format);
+        program.results.push_back(std::move(result));
+        return text;
+    };
     switch (command) {
-        case Insert:
-            return tree.insert(readValue<T>(key)) ? "Ключ добавлен" : "Такой ключ уже есть";
+        case Insert: {
+            const T value = readValue<T>(key);
+            const bool inserted = tree.insert(value);
+            observe(value);
+            return inserted ? "Ключ добавлен" : "Такой ключ уже есть";
+        }
         case Find:
-            return tree.contains(readValue<T>(key)) ? "Ключ найден" : "Ключ не найден";
+            return tree.contains(readValue<T>(key), observe) ? "Ключ найден" : "Ключ не найден";
         case Remove:
             return tree.remove(readValue<T>(key)) ? "Ключ удалён" : "Ключ не найден";
         case Balance:
             tree.balance();
             return "Дерево сбалансировано";
         case Map:
-            return tree.map([&](const T& value) { return extra + valueText(value); }).toString(format);
+            return publish(tree.map([&](const T& value) { observe(value); return extra + valueText(value); }));
         case Where: {
             T limit = readValue<T>(key);
             Compare less;
-            return tree.where([&](const T& value) { return !less(value, limit); }).toString(format);
+            return publish(tree.where([&](const T& value) { observe(value); return !less(value, limit); }));
         }
         case Reduce:
-            if constexpr (std::is_same_v<T, int>) {
-                return valueText(tree.reduce(0LL, [](long long sum, int value) { return sum + value; }));
-            } else if constexpr (std::is_same_v<T, double>) {
-                return valueText(tree.reduce(0.0L, [](long double sum, double value) { return sum + value; }));
-            } else if constexpr (std::is_same_v<T, std::complex<double>>) {
-                return valueText(tree.reduce(T{}, [](T sum, const T& value) { return sum + value; }));
+            if constexpr (std::same_as<T, int>) {
+                return valueText(tree.reduce(0LL, [&](long long sum, int value) { observe(value); return sum + value; }));
+            } else if constexpr (std::same_as<T, double>) {
+                return valueText(tree.reduce(0.0L, [&](long double sum, double value) { observe(value); return sum + value; }));
+            } else if constexpr (std::same_as<T, std::complex<double>>) {
+                return valueText(tree.reduce(T{}, [&](T sum, const T& value) { observe(value); return sum + value; }));
             } else {
-                auto count = tree.reduce(0, [](int total, const T&) { return total + 1; });
+                auto count = tree.reduce(0, [&](int total, const T& value) { observe(value); return total + 1; });
                 return "Число узлов: " + std::to_string(count);
             }
         case Thread: {
             tree.threadInOrder();
             std::string result;
             for (const T& value : tree.threadedValues()) {
+                observe(value);
                 result += valueText(value) + '\n';
             }
             return result;
@@ -95,7 +128,7 @@ std::string execute(BinarySearchTree<T, Compare>& tree, Command command, const s
             tree = Tree::fromString(extra, format);
             return "Дерево загружено";
         case Subtree:
-            return tree.subtree(readValue<T>(key)).toString(format);
+            return publish(tree.subtree(readValue<T>(key)));
         case FindSubtree:
             return tree.containsSubtree(Tree::fromString(extra, format)) ? "Поддерево найдено" : "Поддерево не найдено";
         case Merge:
@@ -106,13 +139,13 @@ std::string execute(BinarySearchTree<T, Compare>& tree, Command command, const s
         case RelativePath:
             return valueText(tree.atPath(readValue<T>(key), extra));
         case Generate:
-            if constexpr (std::is_same_v<T, int>) {
+            if constexpr (std::same_as<T, int>) {
                 generateIntegers(tree, key, extra);
                 return "Создано дерево из " + key + " ключей";
             }
             throw std::invalid_argument("Выберите тип «Целые числа»");
         case Call:
-            if constexpr (std::is_same_v<T, NamedFunction>) {
+            if constexpr (std::same_as<T, NamedFunction>) {
                 NamedFunction function = tree.atPath(readValue<T>(key), "");
                 return std::to_string(function.call(readValue<int>(extra)));
             }
@@ -125,30 +158,126 @@ void setText(GtkTextBuffer* buffer, const std::string& text) {
     gtk_text_buffer_set_text(buffer, text.c_str(), -1);
 }
 
-template<class T, class Compare>
-void showTree(Program& program, const BinarySearchTree<T, Compare>& tree) {
-    std::string text = tree.toString();
-    setText(program.current, text.empty() ? "(пустое дерево)" : text);
+void visitTree(Program& p, int id, auto action) {
+    switch (id) {
+        case 0: action(p.integers); break;
+        case 1: action(p.realNumbers); break;
+        case 2: action(p.complexNumbers); break;
+        case 3: action(p.strings); break;
+        case 4: action(p.functions); break;
+        case 5: action(p.students); break;
+        case 6: action(p.teachers); break;
+        default: std::visit(action, p.results[id - keyTypeCount]); break;
+    }
+}
 
-    bool clipped;
-    auto branches = tree.branches(7, clipped);
-    program.drawing.nodes.clear();
+template<std::semiregular T, KeyOrder<T> Compare>
+void addTreeDrawing(Program& program, int id, const BinarySearchTree<T, Compare>& tree, bool& clipped) {
+    bool treeClipped;
+    const auto branches = tree.branches(7, treeClipped);
+    if (id < keyTypeCount && !branches.empty()) {
+        program.used[id] = true;
+    }
+    if (id < keyTypeCount && !program.used[id] && id != program.activeTree) {
+        return;
+    }
+    clipped = clipped || treeClipped;
+    const int first = static_cast<int>(program.drawing.nodes.size());
+    const int count = static_cast<int>(branches.size());
+    program.drawing.trees.push_back({id, first, count});
     for (const auto& branch : branches) {
         std::string key;
-        if constexpr (std::is_same_v<T, Student> || std::is_same_v<T, Teacher>) {
+        if constexpr (std::same_as<T, Student> || std::same_as<T, Teacher>) {
             key = std::to_string(branch.key->id);
-        } else if constexpr (std::is_same_v<T, NamedFunction>) {
+        } else if constexpr (std::same_as<T, NamedFunction>) {
             key = branch.key->name;
+        } else if constexpr (std::same_as<T, std::string>) {
+            key = branch.key->empty() ? "\"\"" : *branch.key;
         } else {
             key = valueText(*branch.key);
         }
-        program.drawing.nodes.push_back({key, branch.depth, branch.left, branch.right});
+        const int left = branch.left < 0 ? -1 : first + branch.left;
+        const int right = branch.right < 0 ? -1 : first + branch.right;
+        program.drawing.nodes.push_back({key, branch.depth, left, right, keyInput(*branch.key)});
     }
-    refreshDrawing(program.drawing, clipped);
 }
 
-template<class T, class Compare>
-void update(Program& program, BinarySearchTree<T, Compare>& tree, Command command) {
+void showTrees(Program& p) {
+    p.drawing.activeTree = p.activeTree;
+    p.drawing.selectedNode = -1;
+    p.drawing.nodes.clear();
+    p.drawing.trees.clear();
+    bool clipped = false;
+    const int count = keyTypeCount + static_cast<int>(p.results.size());
+    for (int id = 0; id < count; ++id) {
+        visitTree(p, id, [&](const auto& tree) { addTreeDrawing(p, id, tree, clipped); });
+    }
+    visitTree(p, p.activeTree, [&](const auto& tree) {
+        const auto text = tree.toString();
+        setText(p.current, text.empty() ? "(пустое дерево)" : text);
+    });
+    refreshDrawing(p.drawing, clipped);
+}
+
+int treeType(const Program& p, int id) {
+    return id < keyTypeCount ? id : static_cast<int>(p.results[id - keyTypeCount].index());
+}
+
+void onDrawingPressed(GtkGestureClick*, int, double x, double y, gpointer data) {
+    auto& p = *static_cast<Program*>(data);
+    auto& drawing = p.drawing;
+    auto* area = GTK_WIDGET(drawing.area);
+    const int width = gtk_widget_get_width(area);
+    const double spacing = drawingSpacing(drawing, width);
+    double center = firstCenter(drawing, width);
+    int treeId = -1;
+    int localNode = -1;
+    for (const auto& tree : drawing.trees) {
+        const int columns = std::max(1, tree.count);
+        const double left = center - spacing / 2;
+        if (y >= 0 && y < gtk_widget_get_height(area) &&
+            x >= left && x < left + columns * spacing) {
+            treeId = tree.id;
+            for (int i = 0; i < tree.count; ++i) {
+                const double dx = x - (center + i * spacing);
+                const double dy = y - nodeY(drawing.nodes[tree.first + i]);
+                if (dx * dx + dy * dy <= 26 * 26) {
+                    localNode = i;
+                    break;
+                }
+            }
+            break;
+        }
+        center += (columns + 1) * spacing;
+    }
+
+    drawing.selectedNode = -1;
+    if (treeId >= 0) {
+        if (p.activeTree != treeId) {
+            gtk_label_set_text(GTK_LABEL(drawing.feedback), "");
+            gtk_widget_set_tooltip_text(drawing.feedback, nullptr);
+            setText(p.result, "");
+        }
+        p.activeTree = treeId;
+        const auto type = static_cast<guint>(treeType(p, treeId));
+        if (gtk_drop_down_get_selected(p.type) == type) {
+            showTrees(p);
+        } else {
+            gtk_drop_down_set_selected(p.type, type);
+        }
+        for (const auto& tree : drawing.trees) {
+            if (tree.id == treeId && localNode >= 0) {
+                drawing.selectedNode = tree.first + localNode;
+                gtk_editable_set_text(GTK_EDITABLE(p.key), drawing.nodes[drawing.selectedNode].input.c_str());
+                break;
+            }
+        }
+    }
+    gtk_widget_queue_draw(area);
+}
+
+template<std::semiregular T, KeyOrder<T> Compare>
+std::string update(Program& program, BinarySearchTree<T, Compare>& tree, Command command, Visits& visits) {
     const char* key = gtk_editable_get_text(GTK_EDITABLE(program.key));
     const char* extra = gtk_editable_get_text(GTK_EDITABLE(program.extra));
     std::string format = gtk_editable_get_text(GTK_EDITABLE(program.format));
@@ -156,41 +285,162 @@ void update(Program& program, BinarySearchTree<T, Compare>& tree, Command comman
         format = "{K}(L)[R]";
     }
 
-    std::string message = execute(tree, command, key, extra, format);
-    setText(program.result, message.empty() ? "(пустое дерево)" : message);
-    showTree(program, tree);
+    return execute(program, tree, command, key, extra, format, visits);
+}
+
+struct InputField {
+    const char* label = nullptr;
+    const char* example = nullptr;
+};
+
+struct OperationInputs {
+    InputField key;
+    InputField extra;
+    bool format = false;
+};
+
+const char* keyExample(int type) {
+    constexpr std::array examples{
+        "42", "3.5", "(3.5,-2)", "яблоко", "square",
+        "17 \"Иванов Иван\" \"2005-09-10\"", "5 \"Петров Петр\" \"1980-03-21\""
+    };
+    return examples[type];
+}
+
+const char* treeExample(int type) {
+    constexpr std::array examples{
+        "{42}()[]", "{3.5}()[]", "{(3.5,-2)}()[]", "{\"яблоко\"}()[]", "{\"square\"}()[]",
+        "{17 \"Иванов Иван\" \"2005-09-10\"}()[]", "{5 \"Петров Петр\" \"1980-03-21\"}()[]"
+    };
+    return examples[type];
+}
+
+OperationInputs inputsFor(Command command, int type) {
+    const InputField key{"Ключ", keyExample(type)};
+    const InputField path{"Путь", "ЛП"};
+    const InputField serialized{"Строка дерева", treeExample(type)};
+    using enum Command;
+    switch (command) {
+        case Insert: case Find: case Remove: return {key, {}};
+        case Subtree: return {key, {}, true};
+        case Where: return {{"Нижняя граница", key.example}, {}, true};
+        case Map: return {{}, {"Префикс", "новый_"}, true};
+        case Save: return {{}, {}, true};
+        case Load: case Merge: case FindSubtree: return {{}, serialized, true};
+        case Path: return {{}, path};
+        case RelativePath: return {{"Начальный ключ", key.example}, path};
+        case Generate: return {{"Количество узлов", "10"}, {"Число генератора (необязательно)", "1"}};
+        case Call: return {{"Имя функции", key.example}, {"Аргумент", "5"}};
+        default: return {};
+    }
+}
+
+void showInput(GtkEntry* entry, int row, InputField field) {
+    auto* widget = GTK_WIDGET(entry);
+    auto* grid = GTK_GRID(gtk_widget_get_parent(widget));
+    auto* label = gtk_grid_get_child_at(grid, 0, row);
+    gtk_widget_set_visible(widget, field.label != nullptr);
+    gtk_widget_set_visible(label, field.label != nullptr);
+    if (field.label) {
+        gtk_label_set_text(GTK_LABEL(label), field.label);
+        const auto example = std::string("Например, ") + field.example + " · Enter выполняет действие";
+        gtk_entry_set_placeholder_text(entry, example.c_str());
+    }
+}
+
+void showInputs(Program& p, const OperationInputs& inputs) {
+    showInput(p.key, 1, inputs.key);
+    showInput(p.extra, 2, inputs.extra);
+    showInput(p.format, 3, inputs.format ? InputField{"Формат обхода", "{К}(Л)[П]"} : InputField{});
+}
+
+void showFeedback(Program& p, const std::string& action, const std::string& message,
+                  const std::string& detail = {}) {
+    setText(p.result, message);
+    const auto summary = action + " — " + (detail.empty() ? message.substr(0, message.find('\n')) : detail);
+    gtk_label_set_text(GTK_LABEL(p.drawing.feedback), summary.c_str());
+    gtk_widget_set_tooltip_text(p.drawing.feedback, summary.c_str());
 }
 
 void onButton(GtkButton* button, gpointer data) {
     Program& program = *static_cast<Program*>(data);
     auto command = static_cast<Command>(GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "command")));
+    program.inputAction = button;
+    const auto inputs = inputsFor(command, treeType(program, program.activeTree));
+    showInputs(program, inputs);
+    const std::string action = gtk_button_get_label(button);
+    for (auto& node : program.drawing.nodes) {
+        node.visit = 0;
+    }
     try {
-        switch (gtk_drop_down_get_selected(program.type)) {
-            case 0: update(program, program.integers, command); break;
-            case 1: update(program, program.realNumbers, command); break;
-            case 2: update(program, program.complexNumbers, command); break;
-            case 3: update(program, program.strings, command); break;
-            case 4: update(program, program.functions, command); break;
-            case 5: update(program, program.students, command); break;
-            case 6: update(program, program.teachers, command); break;
+        Visits visits;
+        std::string message;
+        visitTree(program, program.activeTree, [&](auto& tree) { message = update(program, tree, command, visits); });
+        showTrees(program);
+        for (const auto& tree : program.drawing.trees) {
+            if (tree.id == program.activeTree) {
+                for (int i = tree.first; i < tree.first + tree.count; ++i) {
+                    auto& node = program.drawing.nodes[i];
+                    if (const auto entry = visits.find(node.input); entry != visits.end()) {
+                        node.visit = entry->second;
+                    }
+                }
+            }
         }
+        std::string detail;
+        if (command == Command::Thread) {
+            detail = message.empty() ? "Дерево пустое" : "Порядок показан числами у узлов";
+        } else if (command == Command::Map || command == Command::Where || command == Command::Subtree) {
+            detail = message.empty() ? "Рядом добавлено пустое дерево" : "Рядом добавлено новое дерево";
+        }
+        showFeedback(program, action, message.empty() ? "(пустое дерево)" : message, detail);
     } catch (const std::exception& error) {
-        setText(program.result, std::string("Ошибка: ") + error.what());
+        std::string message = std::string("Ошибка: ") + error.what();
+        for (const auto& field : {inputs.key, inputs.extra}) {
+            if (field.label) {
+                message += ". ";
+                message += field.label;
+                message += " — например, ";
+                message += field.example;
+            }
+        }
+        showFeedback(program, action, message);
+        if (inputs.key.label) {
+            gtk_widget_grab_focus(GTK_WIDGET(program.key));
+        } else if (inputs.extra.label) {
+            gtk_widget_grab_focus(GTK_WIDGET(program.extra));
+        }
+        gtk_widget_queue_draw(GTK_WIDGET(program.drawing.area));
+    }
+}
+
+void onInputActivated(GtkEntry*, gpointer data) {
+    auto& p = *static_cast<Program*>(data);
+    if (p.inputAction && gtk_widget_get_visible(GTK_WIDGET(p.inputAction))) {
+        onButton(p.inputAction, &p);
     }
 }
 
 void onTypeChanged(GObject*, GParamSpec*, gpointer data) {
     Program& p = *static_cast<Program*>(data);
-    const char* example = "Введите ключ";
-    switch (gtk_drop_down_get_selected(p.type)) {
-        case 0: showTree(p, p.integers); break;
-        case 1: showTree(p, p.realNumbers); break;
-        case 2: showTree(p, p.complexNumbers); example = "(3.5,-2)"; break;
-        case 3: showTree(p, p.strings); break;
-        case 4: showTree(p, p.functions); example = "increment, twice или square"; break;
-        case 5: showTree(p, p.students); example = "17 \"Иванов Иван\" \"2005-09-10\""; break;
-        case 6: showTree(p, p.teachers); example = "5 \"Петров Петр\" \"1980-03-21\""; break;
+    auto* fields = gtk_widget_get_parent(GTK_WIDGET(p.type));
+    auto* buttons = gtk_widget_get_next_sibling(fields);
+    for (auto* button = gtk_widget_get_first_child(buttons); button;
+         button = gtk_widget_get_next_sibling(button)) {
+        const int typeIndex = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "type")) - 1;
+        const guint selected = gtk_drop_down_get_selected(p.type);
+        gtk_widget_set_visible(button, typeIndex == -1 || (typeIndex >= 0 && static_cast<guint>(typeIndex) == selected));
     }
-    gtk_entry_set_placeholder_text(p.key, example);
+    if (!p.inputAction || !gtk_widget_get_visible(GTK_WIDGET(p.inputAction))) {
+        p.inputAction = GTK_BUTTON(gtk_grid_get_child_at(GTK_GRID(buttons), 0, 0));
+    }
+    const auto selectedType = static_cast<int>(gtk_drop_down_get_selected(p.type));
+    if (selectedType >= 0 && selectedType < keyTypeCount && treeType(p, p.activeTree) != selectedType) {
+        p.activeTree = selectedType;
+    }
+    showTrees(p);
+    showInputs(p, inputsFor(static_cast<Command>(GPOINTER_TO_INT(
+        g_object_get_data(G_OBJECT(p.inputAction), "command"))), treeType(p, p.activeTree)));
     setText(p.result, "");
+    gtk_label_set_text(GTK_LABEL(p.drawing.feedback), "");
 }

@@ -7,7 +7,7 @@
             "name": "Win32",
             "compilerPath": "${ucrt64}/bin/g++.exe",
             "intelliSenseMode": "windows-gcc-x64",
-            "cppStandard": "c++17",
+            "cppStandard": "c++23",
             "includePath": [
                 "${workspaceFolder}/src",
                 "${ucrt64}/include",
