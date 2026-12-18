@@ -37,6 +37,48 @@ protected:
         return nullptr;
     }
 
+    bool hasButton(const char* label) {
+        for (auto* child = gtk_widget_get_first_child(buttons); child;
+             child = gtk_widget_get_next_sibling(child)) {
+            if (std::string_view(label) == gtk_button_get_label(GTK_BUTTON(child))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    void clickTreeArea(int id) {
+        auto* area = GTK_WIDGET(program.drawing.area);
+        const int width = gtk_drawing_area_get_content_width(program.drawing.area);
+        gtk_widget_allocate(area, width, 144, -1, nullptr);
+        const double spacing = drawingSpacing(program.drawing, width);
+        double center = firstCenter(program.drawing, width);
+        for (const auto& tree : program.drawing.trees) {
+            if (tree.id == id) {
+                onDrawingPressed(nullptr, 1, center - spacing / 2 + 10, 10, &program);
+                return;
+            }
+            center += ((tree.count == 0 ? 1 : tree.count) + 1) * spacing;
+        }
+        ADD_FAILURE() << "Tree " << id;
+    }
+
+    void clickTreeNode(int id, int localNode) {
+        auto* area = GTK_WIDGET(program.drawing.area);
+        const int width = gtk_drawing_area_get_content_width(program.drawing.area);
+        gtk_widget_allocate(area, width, 144, -1, nullptr);
+        const double spacing = drawingSpacing(program.drawing, width);
+        double center = firstCenter(program.drawing, width);
+        for (const auto& tree : program.drawing.trees) {
+            if (tree.id == id && localNode >= 0 && localNode < tree.count) {
+                const auto& node = program.drawing.nodes[tree.first + localNode];
+                onDrawingPressed(nullptr, 1, center + localNode * spacing, nodeY(node), &program);
+                return;
+            }
+            center += ((tree.count == 0 ? 1 : tree.count) + 1) * spacing;
+        }
+        ADD_FAILURE() << "Tree " << id << ", node " << localNode;
+    }
     void SetUp() override {
         if (!gtk_init_check()) {
             GTEST_SKIP() << "GTK requires a display";
@@ -393,4 +435,61 @@ TEST_F(WindowTest, DrawsEmptyMessageAndSeparateConnectedNodes) {
     EXPECT_GT(pixel(71, 72), background);
     EXPECT_GT(pixel(144, 72), background);
     EXPECT_EQ(pixel(108, 108), background);
+}
+
+TEST_F(WindowTest, DeleteSelectedResultTreeKeepsOriginalTree) {
+    click("Загрузить из строки", "", "{4}({2}()[])[{6}()[]]");
+    const auto source = program.integers.toString();
+    click("where", "2");
+    clickTreeArea(keyTypeCount);
+
+    const auto message = click("Удалить");
+
+    EXPECT_FALSE(hasButton("Удалить дерево"));
+    EXPECT_EQ(message, "Дерево удалено");
+    EXPECT_EQ(program.results.size(), 0u);
+    EXPECT_EQ(program.activeTree, 0);
+    EXPECT_EQ(program.integers.toString(), source);
+    ASSERT_EQ(program.drawing.trees.size(), 1u);
+    EXPECT_EQ(program.drawing.nodes.size(), 3u);
+}
+
+TEST_F(WindowTest, DeleteSelectedSourceTreeKeepsOtherTypes) {
+    click("Вставить", "42");
+    gtk_drop_down_set_selected(program.type, 3);
+    click("Вставить", "яблоко");
+    gtk_drop_down_set_selected(program.type, 0);
+    clickTreeArea(0);
+
+    const auto message = click("Удалить");
+
+    EXPECT_EQ(message, "Дерево удалено");
+    EXPECT_TRUE(program.integers.toString().empty());
+    EXPECT_EQ(program.strings.atPath(""), "яблоко");
+    EXPECT_TRUE(program.results.empty());
+    ASSERT_EQ(program.drawing.nodes.size(), 1u);
+    EXPECT_EQ(program.drawing.nodes[0].key, "яблоко");
+    ASSERT_EQ(program.drawing.trees.size(), 1u);
+    EXPECT_EQ(program.drawing.trees[0].id, 3);
+}
+
+TEST_F(WindowTest, DeleteRemovesSelectedNodeInsteadOfTypedKey) {
+    click("Загрузить из строки", "", "{4}({2}()[])[{6}()[]]");
+    int rootIndex = -1;
+    for (int i = 0; i < static_cast<int>(program.drawing.nodes.size()); ++i) {
+        if (program.drawing.nodes[i].key == "4") {
+            rootIndex = i;
+            break;
+        }
+    }
+    ASSERT_GE(rootIndex, 0);
+    clickTreeNode(0, rootIndex);
+    ASSERT_TRUE(program.drawing.treeSelected);
+    ASSERT_GE(program.drawing.selectedNode, 0);
+    EXPECT_EQ(program.drawing.nodes[program.drawing.selectedNode].key, "4");
+
+    const auto message = click("Удалить", "2");
+
+    EXPECT_EQ(message, "Ключ удалён");
+    EXPECT_EQ(program.integers.toString(), "{6}({2}()[])[]");
 }
