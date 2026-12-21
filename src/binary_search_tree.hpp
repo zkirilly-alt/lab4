@@ -53,21 +53,39 @@ private:
     NodePtr root;
     bool threaded = false;
 
-    static int collectBranches(const NodePtr& node, int depth, int levels,
-                               DynamicArray<Branch>& branches, bool& clipped) {
-        if (node == nullptr) {
-            return -1;
+    DynamicArray<Branch> collectBranches(int levels, bool& clipped) const {
+        struct Frame {
+            const Node* node;
+            int depth;
+            int step;
+            int index;
+        };
+        DynamicArray<Branch> branches;
+        DynamicArray<Frame> stack;
+        stack.push_back({root.get(), 0, 0, -1});
+        int last = -1;
+        clipped = false;
+        while (!stack.empty()) {
+            auto& frame = stack.back();
+            if (!frame.node || (levels > 0 && frame.depth == levels)) {
+                clipped = clipped || frame.node != nullptr;
+                last = -1;
+                stack.pop_back();
+            } else if (frame.step == 0) {
+                frame.step = 1;
+                stack.push_back({frame.node->left.get(), frame.depth + 1, 0, -1});
+            } else if (frame.step == 1) {
+                frame.index = static_cast<int>(branches.size());
+                branches.push_back({&frame.node->value, frame.depth, last, -1});
+                frame.step = 2;
+                stack.push_back({frame.node->right.get(), frame.depth + 1, 0, -1});
+            } else {
+                branches[frame.index].right = last;
+                last = frame.index;
+                stack.pop_back();
+            }
         }
-        if (depth == levels) {
-            clipped = true;
-            return -1;
-        }
-        int left = collectBranches(node->left, depth + 1, levels, branches, clipped);
-        int index = static_cast<int>(branches.size());
-        branches.push_back({&node->value, depth, left, -1});
-        int right = collectBranches(node->right, depth + 1, levels, branches, clipped);
-        branches[index].right = right;
-        return index;
+        return branches;
     }
 
     static std::string latin(const std::string& text) {
@@ -325,10 +343,12 @@ public:
         if (levels < 1) {
             throw std::invalid_argument("Число уровней должно быть положительным");
         }
-        DynamicArray<Branch> result;
-        clipped = false;
-        collectBranches(root, 0, levels, result, clipped);
-        return result;
+        return collectBranches(levels, clipped);
+    }
+
+    DynamicArray<Branch> branches() const {
+        bool clipped;
+        return collectBranches(0, clipped);
     }
 
     BinarySearchTree() = default;

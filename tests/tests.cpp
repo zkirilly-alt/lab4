@@ -590,3 +590,20 @@ TEST(BinarySearchTree, DrawingBranches) {
     EXPECT_EQ(branches[1].left, -1);
     EXPECT_EQ(branches[1].right, -1);
 }
+
+TEST(BinarySearchTree, FullDrawingBranchesForDeepAndBalancedTrees) {
+    constexpr int size = 20000;
+    auto tree = Tree::fromString(rightChain(size));
+
+    const auto deep = tree.branches();
+    tree.balance();
+    const auto balanced = tree.branches();
+
+    ASSERT_EQ(deep.size(), size);
+    ASSERT_EQ(balanced.size(), size);
+    EXPECT_EQ(deep[size - 1].depth, size - 1);
+    EXPECT_EQ(deep[size - 2].right, size - 1);
+    EXPECT_EQ(*balanced[0].key, 0);
+    EXPECT_EQ(*balanced[size - 1].key, size - 1);
+    EXPECT_LT(balanced[size - 1].depth, 20);
+}

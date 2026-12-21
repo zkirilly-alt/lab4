@@ -93,11 +93,11 @@ void fillWindow(GtkWindow* window, Program& p) {
         int type;
     };
     constexpr auto actions = std::to_array<Action>({
-        {Insert, "Вставить", -1}, {Find, "Найти ключ", -1}, {Remove, "Удалить", -1},
-        {Balance, "Балансировка", -1}, {Map, "map", -1}, {Where, "where", -1},
+        {Find, "Найти ключ", -1}, {Remove, "Удалить", -1},
+        {Map, "map", -1}, {Where, "where", -1},
         {Reduce, "reduce", -1}, {Thread, "Прошивка ЛКП", -1},
         {Save, "Сохранить в строку", -1}, {Load, "Загрузить из строки", -1},
-        {Subtree, "Извлечь поддерево", -1}, {FindSubtree, "Найти поддерево", -1},
+        {Subtree, "Извлечь поддерево", -1},
         {Merge, "Объединить", -1}, {Path, "Путь от корня", -1},
         {RelativePath, "Путь от ключа", -1}, {Generate, "Сгенерировать", 0},
         {Call, "Вызвать функцию", 4}
@@ -115,10 +115,22 @@ void fillWindow(GtkWindow* window, Program& p) {
     GtkWidget* notebook = gtk_notebook_new();
     gtk_widget_set_vexpand(notebook, true);
     gtk_notebook_append_page(GTK_NOTEBOOK(notebook), makeDrawing(p.drawing), gtk_label_new("Схема дерева"));
+    auto* rightClick = gtk_gesture_click_new();
+    gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(rightClick), GDK_BUTTON_SECONDARY);
+    g_signal_connect(rightClick, "pressed", G_CALLBACK(onDrawingRightPressed), &p);
+    gtk_widget_add_controller(GTK_WIDGET(p.drawing.area), GTK_EVENT_CONTROLLER(rightClick));
     auto* gesture = gtk_gesture_click_new();
     gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(gesture), GDK_BUTTON_PRIMARY);
     g_signal_connect(gesture, "pressed", G_CALLBACK(onDrawingPressed), &p);
     gtk_widget_add_controller(GTK_WIDGET(p.drawing.area), GTK_EVENT_CONTROLLER(gesture));
+    auto* motion = gtk_event_controller_motion_new();
+    g_signal_connect(motion, "enter", G_CALLBACK(onDrawingMotion), &p);
+    g_signal_connect(motion, "motion", G_CALLBACK(onDrawingMotion), &p);
+    gtk_widget_add_controller(GTK_WIDGET(p.drawing.area), motion);
+    auto* wheel = gtk_event_controller_scroll_new(GTK_EVENT_CONTROLLER_SCROLL_VERTICAL);
+    gtk_event_controller_set_propagation_phase(wheel, GTK_PHASE_CAPTURE);
+    g_signal_connect(wheel, "scroll", G_CALLBACK(onDrawingScroll), &p);
+    gtk_widget_add_controller(GTK_WIDGET(p.drawing.area), wheel);
     GtkWidget* textPage = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     p.current = addOutput(textPage, true);
     gtk_notebook_append_page(GTK_NOTEBOOK(notebook), textPage, gtk_label_new("Строка дерева"));
@@ -126,5 +138,12 @@ void fillWindow(GtkWindow* window, Program& p) {
     gtk_box_append(GTK_BOX(box), label("Результат операции"));
     p.result = addOutput(box, false);
     g_signal_connect(type, "notify::selected", G_CALLBACK(onTypeChanged), &p);
+    auto* escape = gtk_event_controller_key_new();
+    g_signal_connect(escape, "key-pressed", G_CALLBACK(onInputEscape), &p);
+    g_signal_connect(escape, "modifiers", G_CALLBACK(+[](GtkEventControllerKey*, GdkModifierType state, gpointer data) -> gboolean {
+        static_cast<Program*>(data)->modifiers = state;
+        return false;
+    }), &p);
+    gtk_widget_add_controller(GTK_WIDGET(window), escape);
     onTypeChanged(nullptr, nullptr, &p);
 }

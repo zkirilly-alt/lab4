@@ -7,6 +7,7 @@
 #include <pango/pangocairo.h>
 
 #include <algorithm>
+#include <cmath>
 #include <string>
 
 struct DrawnNode {
@@ -16,6 +17,7 @@ struct DrawnNode {
     int right;
     std::string input;
     int visit = 0;
+    int column = 0;
 };
 
 struct DrawnTree {
@@ -26,13 +28,19 @@ struct DrawnTree {
 
 struct TreeDrawing {
     GtkDrawingArea* area;
-    GtkWidget* hint;
+    GtkScrolledWindow* scroll;
     GtkWidget* feedback;
+    GtkPopover* contextMenu;
     DynamicArray<DrawnNode> nodes;
     DynamicArray<DrawnTree> trees;
+    DynamicArray<int> selectedTrees;
     int activeTree = 0;
     int selectedNode = -1;
     bool treeSelected = false;
+    double zoom = 1.0;
+    double pointerX = 0.0;
+    double pointerY = 0.0;
+    int contentHeight = 0;
 };
 
 inline constexpr int nodeSpacing = 72;
@@ -55,6 +63,14 @@ inline double firstCenter(const TreeDrawing& drawing, int width) {
     return (width - drawingSpacing(drawing, width) * (drawingSlots(drawing) - 1)) / 2.0;
 }
 
+inline double drawingCoordinate(const TreeDrawing& drawing, double pixels) {
+    return pixels / drawing.zoom;
+}
+
+inline int drawingExtent(const TreeDrawing& drawing, double pixels) {
+    return static_cast<int>(std::lround(drawingCoordinate(drawing, pixels)));
+}
+
 inline int nodeY(const DrawnNode& node) {
     return 36 + levelSpacing * node.depth;
 }
@@ -62,6 +78,10 @@ inline int nodeY(const DrawnNode& node) {
 inline void drawTree(GtkDrawingArea*, cairo_t* cr, int width, int height, gpointer data) {
     const auto& drawing = *static_cast<TreeDrawing*>(data);
     const auto& nodes = drawing.nodes;
+    cairo_save(cr);
+    cairo_scale(cr, drawing.zoom, drawing.zoom);
+    width = drawingExtent(drawing, width);
+    height = drawingExtent(drawing, height);
     cairo_set_source_rgb(cr, 0.145, 0.153, 0.175);
     cairo_paint(cr);
 
@@ -74,20 +94,27 @@ inline void drawTree(GtkDrawingArea*, cairo_t* cr, int width, int height, gpoint
         cairo_set_source_rgb(cr, 0.73, 0.76, 0.82);
         cairo_move_to(cr, (width - textWidth) / 2.0, (height - textHeight) / 2.0);
         pango_cairo_show_layout(cr, text);
+        cairo_restore(cr);
         return;
     }
 
     const double spacing = drawingSpacing(drawing, width);
     const double start = firstCenter(drawing, width);
-    DynamicArray<double> centers(nodes.size());
     int slot = 0;
     for (const auto& tree : drawing.trees) {
         const int columns = std::max(1, tree.count);
         const double left = start + spacing * (slot - 0.5);
         const bool active = tree.id == drawing.activeTree;
-        if (drawing.trees.size() > 1) {
-            cairo_set_source_rgb(cr, active ? 0.42 : 0.29, active ? 0.73 : 0.32, active ? 1.0 : 0.38);
-            cairo_set_line_width(cr, active ? 3 : 1);
+        const bool selected = std::ranges::find(drawing.selectedTrees, tree.id) != drawing.selectedTrees.end();
+        if (drawing.trees.size() > 1 || selected) {
+            if (active) {
+                cairo_set_source_rgb(cr, 0.42, 0.73, 1.0);
+            } else if (selected) {
+                cairo_set_source_rgb(cr, 0.42, 0.73, 0.85);
+            } else {
+                cairo_set_source_rgb(cr, 0.29, 0.32, 0.38);
+            }
+            cairo_set_line_width(cr, active ? 3 : selected ? 2 : 1);
             cairo_rectangle(cr, left + 4, 4, columns * spacing - 8, height - 8);
             cairo_stroke(cr);
         }
@@ -99,19 +126,21 @@ inline void drawTree(GtkDrawingArea*, cairo_t* cr, int width, int height, gpoint
             cairo_move_to(cr, start + spacing * slot - textWidth / 2.0, 29);
             pango_cairo_show_layout(cr, text);
         }
-        for (int i = 0; i < tree.count; ++i) {
-            centers[tree.first + i] = start + spacing * (slot + i);
-        }
         slot += columns + 1;
     }
-    auto x = [&](int index) { return centers[index]; };
+    auto x = [&](int index) { return start + spacing * nodes[index].column; };
     auto y = [&](int index) { return nodeY(nodes[index]); };
+
+    double minX, minY, maxX, maxY;
+    cairo_clip_extents(cr, &minX, &minY, &maxX, &maxY);
 
     cairo_set_line_width(cr, 1.5);
     cairo_set_source_rgb(cr, 0.54, 0.58, 0.66);
     for (int i = 0; i < static_cast<int>(nodes.size()); ++i) {
         for (int child : {nodes[i].left, nodes[i].right}) {
-            if (child >= 0) {
+            if (child >= 0 &&
+                std::max(x(i), x(child)) >= minX - 1 && std::min(x(i), x(child)) <= maxX + 1 &&
+                std::max(y(i), y(child)) >= minY - 1 && std::min(y(i), y(child)) <= maxY + 1) {
                 cairo_move_to(cr, x(i), y(i));
                 cairo_line_to(cr, x(child), y(child));
             }
@@ -125,6 +154,9 @@ inline void drawTree(GtkDrawingArea*, cairo_t* cr, int width, int height, gpoint
     pango_layout_set_ellipsize(text, PANGO_ELLIPSIZE_END);
 
     for (int i = 0; i < static_cast<int>(nodes.size()); ++i) {
+        if (x(i) + 56 < minX || x(i) - 27 > maxX || y(i) + 56 < minY || y(i) - 27 > maxY) {
+            continue;
+        }
         cairo_new_sub_path(cr);
         cairo_arc(cr, x(i), y(i), 26, 0, 2 * G_PI);
         if (i == drawing.selectedNode) {
@@ -153,6 +185,7 @@ inline void drawTree(GtkDrawingArea*, cairo_t* cr, int width, int height, gpoint
             pango_cairo_show_layout(cr, text);
         }
     }
+    cairo_restore(cr);
 }
 
 inline GtkWidget* makeDrawing(TreeDrawing& drawing) {
@@ -161,27 +194,41 @@ inline GtkWidget* makeDrawing(TreeDrawing& drawing) {
     GtkWidget* area = gtk_drawing_area_new();
 
     drawing.area = GTK_DRAWING_AREA(area);
-    drawing.hint = gtk_label_new("На схеме показаны первые 7 уровней");
+    drawing.scroll = GTK_SCROLLED_WINDOW(scroll);
     drawing.feedback = gtk_label_new("");
     gtk_label_set_xalign(GTK_LABEL(drawing.feedback), 0);
     gtk_label_set_ellipsize(GTK_LABEL(drawing.feedback), PANGO_ELLIPSIZE_END);
-    gtk_widget_set_visible(drawing.hint, false);
     gtk_widget_set_vexpand(scroll, true);
-    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), area);
+    auto* overlay = GTK_OVERLAY(gtk_overlay_new());
+    gtk_overlay_set_child(overlay, area);
+    drawing.contextMenu = GTK_POPOVER(gtk_popover_new());
+    gtk_overlay_add_overlay(overlay, GTK_WIDGET(drawing.contextMenu));
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(scroll), GTK_WIDGET(overlay));
     gtk_box_append(GTK_BOX(page), drawing.feedback);
     gtk_box_append(GTK_BOX(page), scroll);
-    gtk_box_append(GTK_BOX(page), drawing.hint);
     gtk_drawing_area_set_draw_func(drawing.area, drawTree, &drawing, nullptr);
     return page;
 }
 
-inline void refreshDrawing(TreeDrawing& drawing, bool clipped) {
-    int height = levelSpacing;
-    for (const DrawnNode& node : drawing.nodes) {
-        height = std::max(height, (node.depth + 1) * levelSpacing);
-    }
-    gtk_drawing_area_set_content_width(drawing.area, drawingSlots(drawing) * nodeSpacing);
+inline void resizeDrawing(TreeDrawing& drawing) {
+    const int width = static_cast<int>(std::lround(drawingSlots(drawing) * nodeSpacing * drawing.zoom));
+    const int height = static_cast<int>(std::lround(drawing.contentHeight * drawing.zoom));
+    gtk_drawing_area_set_content_width(drawing.area, width);
     gtk_drawing_area_set_content_height(drawing.area, height);
-    gtk_widget_set_visible(drawing.hint, clipped);
     gtk_widget_queue_draw(GTK_WIDGET(drawing.area));
+}
+
+inline void refreshDrawing(TreeDrawing& drawing) {
+    int height = levelSpacing;
+    int slot = 0;
+    for (const auto& tree : drawing.trees) {
+        for (int i = 0; i < tree.count; ++i) {
+            auto& node = drawing.nodes[tree.first + i];
+            node.column = slot + i;
+            height = std::max(height, (node.depth + 1) * levelSpacing);
+        }
+        slot += std::max(1, tree.count) + 1;
+    }
+    drawing.contentHeight = height;
+    resizeDrawing(drawing);
 }

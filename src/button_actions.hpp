@@ -13,6 +13,13 @@ using TreeResult = std::variant<BinarySearchTree<int>, BinarySearchTree<double>,
 
 inline constexpr int keyTypeCount = std::variant_size_v<TreeResult>;
 
+enum class Command {
+    Insert, Find, Remove, Balance,
+    Map, Where, Reduce, Thread,
+    Save, Load, Subtree, FindSubtree,
+    Merge, Path, RelativePath, Generate, Call
+};
+
 struct Program {
     BinarySearchTree<int> integers;
     BinarySearchTree<double> realNumbers;
@@ -28,21 +35,21 @@ struct Program {
     GtkEntry* format;
     GtkTextBuffer* current;
     GtkTextBuffer* result;
-    GtkButton* inputAction = nullptr;
+    Command inputAction = Command::Insert;
+    bool inputAllowsGroup = true;
+    std::string inputActionName = "Вставить";
     TreeDrawing drawing;
     DynamicArray<TreeResult> results;
     std::array<bool, keyTypeCount> used{};
     int activeTree = 0;
-};
-
-enum class Command {
-    Insert, Find, Remove, Balance,
-    Map, Where, Reduce, Thread,
-    Save, Load, Subtree, FindSubtree,
-    Merge, Path, RelativePath, Generate, Call
+    GdkModifierType modifiers{};
 };
 
 void onButton(GtkButton* button, gpointer data);
+gboolean onInputEscape(GtkEventControllerKey*, guint key, guint, GdkModifierType, gpointer data);
 void onInputActivated(GtkEntry* entry, gpointer data);
 void onTypeChanged(GObject* object, GParamSpec* property, gpointer data);
 void onDrawingPressed(GtkGestureClick* gesture, int presses, double x, double y, gpointer data);
+void onDrawingRightPressed(GtkGestureClick* gesture, int presses, double x, double y, gpointer data);
+void onDrawingMotion(GtkEventControllerMotion*, double x, double y, gpointer data);
+gboolean onDrawingScroll(GtkEventControllerScroll* scroll, double dx, double dy, gpointer data);
